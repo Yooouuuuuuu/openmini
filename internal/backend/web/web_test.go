@@ -49,3 +49,32 @@ func TestSplitLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestEntryName(t *testing.T) {
+	cases := []struct{ label, sub, want string }{
+		{" 深入分析 ", "4 Neon", "4 Neon"}, // Dec 2026: description on top, model below
+		{"全天候貼心協助", "4 Hydrogen", "4 Hydrogen"},
+		{"3.1 Pro", "進階推論", "3.1 Pro"}, // Nov 2026: model on top
+		{" 自動 ", "根據需求調整回覆", "自動"},     // Auto has no model name
+		{"低", "快速高效", "低"},             // a thinking level
+		{"延伸思考", "", "延伸思考"},           // an entry without a second line
+	}
+	for _, c := range cases {
+		if got := entryName(c.label, c.sub); got != c.want {
+			t.Errorf("entryName(%q, %q) = %q, want %q", c.label, c.sub, got, c.want)
+		}
+	}
+}
+
+func TestModelsSkipLevelsForModelsWithout(t *testing.T) {
+	w := &Web{modelOptions: []string{"自動", "4 Neon", "4 Hydrogen"}, levels: []string{"低", "高"}}
+	w.noteLevels("自動", false) // the submenu was hidden while 自動 was selected
+	w.noteLevels("4 Neon", true)
+	want := []string{"自動", "4 Neon", "4 Hydrogen", "4 Neon 低", "4 Neon 高", "4 Hydrogen 低", "4 Hydrogen 高"}
+	if got := w.Models(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Models() = %v, want %v (no levels for 自動; an unseen model keeps them)", got, want)
+	}
+	if m, l := w.splitLevel("自動 高"); m != "自動" || l != "高" {
+		t.Errorf("a level asked of a model without levels is still split (to be refused clearly): %q %q", m, l)
+	}
+}

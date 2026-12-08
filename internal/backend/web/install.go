@@ -51,16 +51,17 @@ func InstallBrowser() error {
 }
 
 // CheckSignedIn opens the profile headless, looks for a signed-in account and
-// closes again. The profile must not be in use by a running openmini.
-func CheckSignedIn(cfg config.Web) (bool, error) {
+// closes again; captcha says Google showed its "not a robot" check instead.
+// The profile must not be in use by a running openmini.
+func CheckSignedIn(cfg config.Web) (signedIn, captcha bool, err error) {
 	cfg.Headless = true
 	w := New(cfg, 0, func(string, ...any) {})
 	if err := w.Start(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer w.Close()
-	if !w.SignedIn() {
+	if !w.SignedIn() && !w.Captcha() {
 		time.Sleep(3 * time.Second) // the account button can render late on a slow start
 	}
-	return w.SignedIn(), nil
+	return w.SignedIn(), w.Captcha(), nil
 }

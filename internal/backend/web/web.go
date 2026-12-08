@@ -32,7 +32,10 @@ const (
 	busyIconSel   = "[data-mat-icon-name='stop']"
 	modelLabelSel = "[data-test-id='logo-pill-label-container'] .picker-primary-text"
 	signedInSel   = "[gem-open-account-menu]"
-	tempChatSel   = "temp-chat-button button" // the "temporary chat" toggle on a fresh chat
+	// Google's "unusual traffic" check: the page moves to google.com/sorry and
+	// shows a reCAPTCHA ("I'm not a robot") until a person solves it
+	captchaSel  = "iframe[src*='recaptcha'], form#captcha-form"
+	tempChatSel = "temp-chat-button button" // the "temporary chat" toggle on a fresh chat
 	// the settings menu: the gear by the account name (late 2026) or the old
 	// help-and-settings button; labels match exactly, since a chat title in the
 	// sidebar can contain the word too
@@ -99,6 +102,7 @@ var (
 		`|as a language model|I can't help with that|I'm unable to help|語言模型|语言模型|没法办到|沒法辦到|没办法提供|沒辦法提供|无法提供这方面|無法提供這方面` +
 		`|只会生成文本|只會生成文字|文本 ?AI|文字 ?AI|超出了我的程序|超出了我的程式|没法帮到你|沒法幫到你|无法帮助你|無法幫助你)`)
 	errDeadReply = fmt.Errorf("dead reply: Gemini opened a reply but produced no text")
+	errCaptcha   = fmt.Errorf("Google is showing its \"not a robot\" check (unusual traffic from this machine) instead of Gemini; run openmini-setup and solve it in the window it opens")
 )
 
 type Web struct {
@@ -113,14 +117,19 @@ type Web struct {
 	mdConv     *md.Converter
 	started    bool
 	signedIn   bool
+	captcha    bool // Google is showing its "not a robot" check instead of Gemini
 
 	modelOptions []string
 
 	modeOptions []string // picker entries that are switches on top of a model (extended thinking)
 
-	activeModes []string          // the switches currently on
-	levels      []string          // thinking levels from the picker's submenu (思考程度: 低, 中等, 高), in order
-	level       string            // the level currently selected
+	activeModes []string // the switches currently on
+	levels      []string // thinking levels from the picker's submenu (思考程度: 低, 中等, 高), in order
+	level       string   // the level currently selected
+	// hasLevels records, per model, whether the picker showed the thinking
+	// level submenu while that model was selected (自動 has none). A model
+	// not seen selected yet is not in the map.
+	hasLevels   map[string]bool
 	unavailable []string          // picker entries currently disabled (usage limit reached)
 	entryNotes  map[string]string // description text shown under a picker entry (e.g. reset hint)
 	usageCache  map[string]any
@@ -158,7 +167,7 @@ func (w *Web) StableStream() bool { return false }
 func (w *Web) Models() []string {
 	out := append([]string(nil), w.modelOptions...)
 	for _, m := range w.modelOptions {
-		if w.isMode(m) {
+		if w.isMode(m) || w.noLevels(m) {
 			continue
 		}
 		for _, l := range w.levels {
@@ -171,6 +180,9 @@ func (w *Web) Models() []string {
 func (w *Web) Ready() error {
 	if !w.started {
 		return fmt.Errorf("browser not started")
+	}
+	if w.captcha {
+		return errCaptcha
 	}
 	if !w.signedIn {
 		return fmt.Errorf("browser is not signed in to Google; run openmini-setup to sign in again")
@@ -351,7 +363,11 @@ func (w *Web) Start() error {
 	w.started = true
 	w.signedIn = w.exists(w.page.Locator(signedInSel))
 	if !w.signedIn {
-		w.logf("web: not signed in; profile %s. Run openmini-setup to sign in again.", profileDir)
+		if w.captcha = w.blocked(); w.captcha {
+			w.logf("web: %s", errCaptcha)
+		} else {
+			w.logf("web: not signed in; profile %s. Run openmini-setup to sign in again.", profileDir)
+		}
 		return nil
 	}
 	w.readPickerAtStart("web")
@@ -526,7 +542,21 @@ func (w *Web) SignedIn() bool {
 		return false
 	}
 	w.signedIn = w.exists(w.page.Locator(signedInSel))
+	w.captcha = !w.signedIn && w.blocked()
 	return w.signedIn
+}
+
+// Captcha reports whether the page showed Google's "not a robot" check the
+// last time it was looked at.
+func (w *Web) Captcha() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.captcha
+}
+
+// blocked reports whether the page is Google's "unusual traffic" check.
+func (w *Web) blocked() bool {
+	return strings.Contains(w.page.URL(), "google.com/sorry") || w.exists(w.page.Locator(captchaSel))
 }
 
 // WaitSignedIn polls until the user has signed in through the visible window.
@@ -608,7 +638,7 @@ func (w *Web) PickerHTML() (string, error) {
 	}
 	defer w.page.Keyboard().Press("Escape")
 	time.Sleep(800 * time.Millisecond)
-	if sub := w.page.Locator("[role='menuitem'][aria-haspopup='true'], [role='menuitem'][aria-haspopup='menu']").First(); w.exists(sub) {
+	if sub := w.page.Locator("[role^='menuitem'][aria-haspopup='true'], [role^='menuitem'][aria-haspopup='menu']").First(); w.exists(sub) {
 		sub.Hover(pw.LocatorHoverOptions{Timeout: pw.Float(3000)}) // open a submenu so its entries are in the markup too
 		time.Sleep(800 * time.Millisecond)
 	}
@@ -626,7 +656,7 @@ func (w *Web) SettingsMenuHTML(item string) (string, error) {
 	}
 	time.Sleep(1200 * time.Millisecond)
 	if item != "" {
-		it := w.page.Locator("[role='menuitem'], button, a", pw.PageLocatorOptions{HasText: item}).First()
+		it := w.page.Locator("[role^='menuitem'], button, a", pw.PageLocatorOptions{HasText: item}).First()
 		if err := it.Click(pw.LocatorClickOptions{Timeout: pw.Float(5000)}); err != nil {
 			return "", fmt.Errorf("menu item %q: %v", item, err)
 		}
@@ -740,7 +770,7 @@ func (w *Web) openModelMenu() error {
 	if err := w.page.Locator("[data-test-id='bard-mode-menu-button']").First().Click(pw.LocatorClickOptions{Timeout: w.waitMillis()}); err != nil {
 		return fmt.Errorf("model picker: %v", err)
 	}
-	if err := w.page.Locator("[role='menuitem'] span.label").First().WaitFor(pw.LocatorWaitForOptions{State: pw.WaitForSelectorStateVisible, Timeout: pw.Float(15000)}); err != nil {
+	if err := w.page.Locator("[role^='menuitem'] span.label").First().WaitFor(pw.LocatorWaitForOptions{State: pw.WaitForSelectorStateVisible, Timeout: pw.Float(15000)}); err != nil {
 		w.page.Keyboard().Press("Escape")
 		return fmt.Errorf("model menu did not open: %v", err)
 	}
@@ -756,8 +786,15 @@ func (w *Web) readModelMenu() (labels []string, selected string, disabled []stri
 	defer w.page.Keyboard().Press("Escape")
 	var modes, active, levels []string
 	level := ""
-	defer func() { w.modeOptions, w.activeModes, w.levels, w.level = modes, active, levels, level }()
-	items := w.page.Locator("[role='menuitem']")
+	header := false
+	defer func() {
+		w.modeOptions, w.activeModes, w.level = modes, active, level
+		if header {
+			w.levels = levels // a scan with the submenu hidden keeps the list from before
+		}
+		w.noteLevels(selected, header)
+	}()
+	items := w.page.Locator("[role^='menuitem']")
 	n, _ := items.Count()
 	inSubmenu := false
 	for i := 0; i < n; i++ {
@@ -766,21 +803,33 @@ func (w *Web) readModelMenu() (labels []string, selected string, disabled []stri
 		if e != nil || strings.TrimSpace(lab) == "" {
 			continue
 		}
-		lab = strings.TrimSpace(lab)
+		sub := ""
+		if sl := it.Locator(".sublabel").First(); w.exists(sl) {
+			sub, _ = sl.TextContent(pw.LocatorTextContentOptions{Timeout: pw.Float(1000)})
+		}
+		lab = entryName(lab, sub)
 		// Model entries carry a data-test-id. An entry that opens a submenu
 		// (思考程度, the thinking level) is a header, and the entries after it
 		// are that submenu's choices. An entry with neither is a switch on top
 		// of the model (the old extended thinking).
 		tid, _ := it.GetAttribute("data-test-id", pw.LocatorGetAttributeOptions{Timeout: pw.Float(1000)})
 		popup, _ := it.GetAttribute("aria-haspopup", pw.LocatorGetAttributeOptions{Timeout: pw.Float(1000)})
+		// an entry only there to sell a higher plan (4 Carbon on Pro) cannot be used
+		if strings.Contains(tid, "upsell") || w.exists(it.Locator("[data-mat-icon-name='lock']")) {
+			continue
+		}
 		isSel := w.exists(it.Locator("gem-menu-item-content.selected")) || w.exists(it.Locator("[data-mat-icon-name='check']"))
+		if !isSel {
+			checked, _ := it.GetAttribute("aria-checked", pw.LocatorGetAttributeOptions{Timeout: pw.Float(1000)})
+			isSel = checked == "true"
+		}
 		if !isSel {
 			cls, _ := it.GetAttribute("class", pw.LocatorGetAttributeOptions{Timeout: pw.Float(1000)})
 			isSel = strings.Contains(" "+cls+" ", " selected ")
 		}
 		switch {
 		case popup == "true" || popup == "menu":
-			inSubmenu = true
+			inSubmenu, header = true, true
 			continue
 		case strings.HasPrefix(tid, "bard-mode-option-"):
 			labels = append(labels, lab)
@@ -819,6 +868,37 @@ func (w *Web) readModelMenu() (labels []string, selected string, disabled []stri
 	return labels, selected, disabled, nil
 }
 
+// entryName picks a picker entry's name out of its two lines of text. The
+// app has put the model name on the big line with a description under it
+// ("3.1 Pro" / 進階推論) and the other way round ("深入分析" / "4 Neon"); the
+// model name is the line that starts with a version number. An entry with
+// none (自動, Auto; the thinking levels) is named by its big line.
+func entryName(label, sublabel string) string {
+	label, sublabel = strings.TrimSpace(label), strings.TrimSpace(sublabel)
+	startsWithDigit := func(t string) bool { return t != "" && t[0] >= '0' && t[0] <= '9' }
+	if !startsWithDigit(label) && startsWithDigit(sublabel) {
+		return sublabel
+	}
+	return label
+}
+
+// noteLevels records whether model showed the thinking level submenu.
+func (w *Web) noteLevels(model string, has bool) {
+	if model == "" {
+		return
+	}
+	if w.hasLevels == nil {
+		w.hasLevels = map[string]bool{}
+	}
+	w.hasLevels[model] = has
+}
+
+// noLevels says whether model is known to have no thinking levels.
+func (w *Web) noLevels(model string) bool {
+	has, seen := w.hasLevels[model]
+	return seen && !has
+}
+
 // isMode says whether a picker entry is a switch on top of a model rather
 // than a model.
 func (w *Web) isMode(label string) bool {
@@ -836,7 +916,7 @@ func (w *Web) clickMenuItem(label string) error {
 	if err := w.openModelMenu(); err != nil {
 		return err
 	}
-	item := w.page.Locator("[role='menuitem']", pw.PageLocatorOptions{HasText: label})
+	item := w.page.Locator("[role^='menuitem']", pw.PageLocatorOptions{HasText: label})
 	if !w.exists(item) {
 		w.page.Keyboard().Press("Escape")
 		return fmt.Errorf("%q is not in the picker (entries: %v)", label, w.modelOptions)
@@ -884,16 +964,18 @@ func (w *Web) selectLevel(level string) error {
 	if err := w.openModelMenu(); err != nil {
 		return err
 	}
-	header := w.page.Locator("[role='menuitem'][aria-haspopup='true'], [role='menuitem'][aria-haspopup='menu']").First()
+	header := w.page.Locator("[role^='menuitem'][aria-haspopup='true'], [role^='menuitem'][aria-haspopup='menu']").First()
 	if !w.exists(header) {
 		w.page.Keyboard().Press("Escape")
+		w.noteLevels(w.currentModel, false)
 		return fmt.Errorf("%q has no thinking levels in the picker", w.currentModel)
 	}
+	w.noteLevels(w.currentModel, true)
 	if err := header.Hover(pw.LocatorHoverOptions{Timeout: pw.Float(5000)}); err != nil {
 		w.page.Keyboard().Press("Escape")
 		return fmt.Errorf("thinking level submenu: %v", err)
 	}
-	items := w.page.Locator("[role='menuitem']:not([data-test-id]):not([aria-haspopup='true'])")
+	items := w.page.Locator("[role^='menuitem']:not([data-test-id]):not([aria-haspopup='true'])")
 	n, _ := items.Count()
 	for i := 0; i < n; i++ {
 		lab, e := items.Nth(i).Locator("span.label").First().TextContent(pw.LocatorTextContentOptions{Timeout: pw.Float(2000)})
@@ -905,7 +987,7 @@ func (w *Web) selectLevel(level string) error {
 			return fmt.Errorf("clicking thinking level %q: %v", level, err)
 		}
 		time.Sleep(800 * time.Millisecond)
-		if open, _ := w.page.Locator("[role='menuitem']").First().IsVisible(); open {
+		if open, _ := w.page.Locator("[role^='menuitem']").First().IsVisible(); open {
 			w.page.Keyboard().Press("Escape") // close the picker if the click left it open
 		}
 		w.level = level
@@ -970,6 +1052,7 @@ func (w *Web) ensurePlainModel(want string) (note string, err error) {
 		return "", err
 	}
 	w.currentModel = want
+	w.level = "" // each model keeps its own level: set it again when one is asked for
 	w.logf("web: model picker switched to %q", want)
 	return "", nil
 }
@@ -993,6 +1076,9 @@ func (w *Web) newChat(c backend.Call) error {
 	if err := box.WaitFor(pw.LocatorWaitForOptions{State: pw.WaitForSelectorStateVisible, Timeout: w.waitMillis()}); err != nil {
 		if !w.exists(w.page.Locator(signedInSel)) {
 			w.signedIn = false
+			if w.captcha = w.blocked(); w.captcha {
+				return errCaptcha
+			}
 			return fmt.Errorf("the browser is no longer signed in to Google; run openmini-setup to sign in again")
 		}
 		return fmt.Errorf("prompt box did not appear within %s", pageWait)

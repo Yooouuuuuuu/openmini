@@ -142,13 +142,22 @@ func Run(cfgPath, serverExe string) error {
 		}
 		if have {
 			fmt.Println("checking the Gemini sign-in...")
-			in2, err := web.CheckSignedIn(cfg.Web)
+			in2, captcha, err := web.CheckSignedIn(cfg.Web)
 			switch {
 			case err != nil:
 				fmt.Println("could not open the browser:", err)
 			case in2:
 				fmt.Println("Gemini: signed in.")
 				useWeb = true
+			case captcha:
+				fmt.Println("Gemini: Google is showing its \"not a robot\" check (unusual traffic from this machine).")
+				if Ask(in, "Open the browser window to solve it? (tick the box; Gemini loads once it is solved)", true) {
+					if err := WebLogin(cfg); err != nil {
+						fmt.Println("the check was not solved:", err)
+					} else {
+						useWeb = true
+					}
+				}
 			default:
 				fmt.Println("Gemini: not signed in.")
 				if Ask(in, "Sign in to the Gemini web app now? (a browser window opens)", true) {
@@ -386,7 +395,11 @@ func WebLogin(cfg *config.Config) error {
 		fmt.Println("already signed in.")
 		return nil
 	}
-	fmt.Println("sign in to Google in that window; this waits up to 15 minutes.")
+	if w.Captcha() {
+		fmt.Println("Google shows its \"not a robot\" check in that window: tick the box (and sign in if it asks); this waits up to 15 minutes.")
+	} else {
+		fmt.Println("sign in to Google in that window; this waits up to 15 minutes.")
+	}
 	if err := w.WaitSignedIn(15 * time.Minute); err != nil {
 		return err
 	}
