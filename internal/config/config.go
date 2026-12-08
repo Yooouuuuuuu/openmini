@@ -61,7 +61,7 @@ type Web struct {
 	Lanes             int    `toml:"lanes"`          // chat tabs working in parallel; 1 = one request at a time
 	TemporaryChat     *bool  `toml:"temporary_chat"` // start every request as a temporary chat (not kept in the account\'s history)
 	ProfileDir        string `toml:"profile_dir"`
-	Model             string `toml:"model"`            // picker entry, e.g. "3.1 Pro"; empty leaves the picker alone
+	Model             string `toml:"model"`            // picker entry as /v1/models lists it; empty leaves the picker alone
 	InputMethod       string `toml:"input_method"`     // "paste" or "insert"
 	ReplySource       string `toml:"reply_source"`     // "copy" or "html"
 	LongPromptMode    string `toml:"long_prompt_mode"` // "paste", "attach", "split"
@@ -190,17 +190,11 @@ func (c *Config) applyDefaults() {
 	if x.Parallel <= 0 {
 		x.Parallel = 10
 	}
-	if x.UserAgent == "" {
-		x.UserAgent = "antigravity/1.13.0 linux/amd64"
-	}
 	if x.IDEType == "" {
 		x.IDEType = "ANTIGRAVITY"
 	}
 	if x.Endpoint == "" {
 		x.Endpoint = "https://daily-cloudcode-pa.googleapis.com"
-	}
-	if x.Model == "" {
-		x.Model = "gemini-3.8-flash-low"
 	}
 	if x.CreditTypes == nil {
 		x.CreditTypes = []string{"GOOGLE_ONE_AI"}
@@ -290,8 +284,10 @@ lanes = 1
 # account's history and does not use past chats as context.
 temporary_chat = true
 profile_dir = "./data/browser-profile"
-# Model picker entry to select, e.g. "3.1 Pro", "3.8 Flash". Empty leaves it.
-model = "3.1 Pro"
+# Model picker entry to select, as /v1/models lists it after "web/" (e.g.
+# "4 Neon", or "4 Neon 高" with a thinking level). Empty (the default) leaves the
+# picker as it is, so openmini never names a model the app may drop.
+model = ""
 # "paste" carries long multi-line prompts intact; "insert" is capped at ~32k by the page.
 input_method = "paste"
 # "raw" takes the model's own text from the page's network stream (tags kept, nothing
@@ -322,7 +318,9 @@ enabled = true
 binary = "agy" # name on the PATH or a full path; the install folder is tried too
 agent = "storyteller"
 mode = "plan"
-model = "gemini-3.8-flash-low"
+# Model for requests that name none, as /v1/models lists it after "agy/".
+# Empty (the default) uses agy's own default model.
+model = ""
 effort = ""
 workspace = "./data/agy-workspace"
 # Requests agy runs at once; a burst overlaps instead of queueing. Default 10.
@@ -330,7 +328,7 @@ workspace = "./data/agy-workspace"
 # agy silently drops everything after the first 192,000 bytes of a message. oversize_action says what to do with a
 # prompt that would be cut: "agyapi" reroutes it to agyapi (the default), "web" sends it to the web backend as a
 # file, "warn" lets agy cut it and notes that, "fail" refuses it. A reroute keeps the model that was asked for
-# (on web, the same family: gemini-3.8-flash-low becomes "3.8 Flash"); when the other backend has no such model
+# (on web, the same family: gemini-4-neon-low becomes "4 Neon"); when the other backend has no such model
 # the request fails rather than run on a different one.
 oversize_action = "agyapi"
 
@@ -345,14 +343,18 @@ token_file = "~/.gemini/antigravity-cli/antigravity-oauth-token"
 # this is the entry name it uses.
 credential = "gemini:antigravity"
 agy_binary = "agy"
-user_agent = "antigravity/1.13.0 linux/amd64"
+# The service answers only clients it considers current, so agyapi presents
+# itself the way the installed agy does, built at startup from agy's version
+# and build. Set this only to override that.
+# user_agent = ""
 ide_type = "ANTIGRAVITY"
 # The CLI's token is entitled on the daily host (what agy itself calls); the
 # production host cloudcode-pa.googleapis.com answers 429 for generation.
 endpoint = "https://daily-cloudcode-pa.googleapis.com"
 # project = ""    # normally resolved automatically
-# Default model id, as listed by the service (agy's slugs, e.g. gemini-3.8-flash-low).
-model = "gemini-3.8-flash-low"
+# Model for requests that name none, as /v1/models lists it after "agyapi/".
+# Empty (the default) uses the model the service names as its default.
+model = ""
 # Subscription entitlement the requests draw on. GOOGLE_ONE_AI is the Google AI
 # Pro/Ultra plan; set to [] to send none.
 credit_types = ["GOOGLE_ONE_AI"]

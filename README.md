@@ -34,7 +34,7 @@ nothing and adds nothing; it uses what your subscription already gives you.
    `http://localhost:18765/v1`. To try it from PowerShell:
 
    ```powershell
-   '{"model":"agyapi/gemini-3.8-flash-low","messages":[{"role":"user","content":"Write a two-sentence story about a cat who learns to sail."}]}' | curl.exe -s http://localhost:18765/v1/chat/completions -H "Content-Type: application/json" -d "@-"
+   '{"model":"agyapi/default","messages":[{"role":"user","content":"Write a two-sentence story about a cat who learns to sail."}]}' | curl.exe -s http://localhost:18765/v1/chat/completions -H "Content-Type: application/json" -d "@-"
    ```
 
 ### Run
@@ -89,18 +89,21 @@ netsh advfirewall firewall delete rule name="openmini"
 
 ## Good to know
 
-- **Tier limits are Google's.** The Antigravity service has renamed `gemini-3.1-pro-high` to `gemini-pro-agent`;
-  openmini sends the new id when given the old one, so either works. The service lists 3.7 Flash and 3.8 Flash as
-  one "tiered" model each; agyapi offers them under agy's names (`gemini-3.7-flash-low`, `-medium`, `-high`) and
-  sends the tiered id with that thinking level, so agy and agyapi name models alike. When the Gemini app's 5-hour window runs out it locks Pro and Flash and only Flash-Lite
-  answers; openmini refuses instead of silently downgrading (`unavailable_action`). The dashboard shows locks and
-  reset times.
+- **Models and limits are Google's, and they change.** openmini names no model of its own: every list is read
+  from the backend (the Gemini app's model picker, `agy models`, the service's model list) and every default is
+  the backend's own. When a service renames an id, openmini sends the new one for the old. When the Gemini app's
+  usage window runs out it locks the bigger models; openmini refuses instead of silently downgrading
+  (`unavailable_action`). The dashboard shows locks and reset times.
+- **agyapi presents itself as the installed agy.** The service answers only clients it considers current and
+  shows older ones fewer models, so agyapi builds its identity at startup from agy's version and build. When the
+  service still calls it outdated (agy updated meanwhile), agyapi rebuilds it and tries again; if that does not
+  help, the request fails with a hint instead of passing the service's notice on as a reply.
 - **Size limits.** The Gemini web prompt box refuses single lines over about 32k characters; pasted prompts arrive
   intact to about 100k characters and larger ones go as a file. agy drops everything after the first 192,000 bytes
   of a message. `oversize_action` says what openmini does with an agy prompt that would be cut: `agyapi` reroutes it to
   agyapi (the default), `web` sends it to the web backend as a file, `warn` lets agy cut it and notes that, `fail`
-  refuses it. A reroute keeps the model that was asked for (on web, the same family: `gemini-3.8-flash-low`
-  becomes `3.8 Flash`); if the other backend has no such model, the request fails instead of running on another.
+  refuses it. A reroute keeps the model that was asked for (on web, the same family: `gemini-4-neon-low`
+  becomes `4 Neon`); if the other backend has no such model, the request fails instead of running on another.
 - **Anti-truncation** (`anti_truncation = true` in `[extra]`, off by default). Google's output filter sometimes cuts
   a plain-text reply mid-way (finish reason `PROHIBITED_CONTENT`). With the switch on, agyapi declares one reply
   function, makes the model answer by calling it, and hands you the argument as the reply. Text delivered that way
@@ -157,7 +160,7 @@ Then a request:
 
 ```bash
 curl -s localhost:18765/v1/chat/completions -H "Content-Type: application/json" \
-  -d '{"model":"agyapi/gemini-3.8-flash-low","messages":[{"role":"user","content":"hello"}]}'
+  -d '{"model":"agyapi/default","messages":[{"role":"user","content":"hello"}]}'
 ```
 
 The Gemini sign-in needs a screen once (WSL needs WSLg); on a headless server, sign in elsewhere and copy
@@ -181,21 +184,24 @@ window or tray icon outside Windows: the server stays in the terminal.
 
 ### Model names
 
-A model is `<backend>/<name>`, for example `web/3.1 Pro` or `agyapi/gemini-3.8-flash-low`. `GET /v1/models` lists
-what is on offer; a bare name that exists in only one backend also works, otherwise it goes to `default_backend`.
+A model is `<backend>/<name>`, for example `web/4 Neon` or `agyapi/gemini-4-neon-low` (the names in December 2026;
+`GET /v1/models` lists what is on offer today). `<backend>/default` is that backend's own default model. A bare name
+that exists in only one backend also works, otherwise it goes to `default_backend`.
 
 - **Every name is the backend's own.** agy and agyapi list the service's ids with their thinking level
-  (`gemini-3.8-flash-low`, `-medium`, `-high`); nothing is merged, renamed or hidden, so a model or level the
+  (`gemini-4-neon-low`, `-medium`, `-high`, `-xhigh`); nothing is merged, renamed or hidden, so a model or level the
   service adds shows up as it is.
-- **Web models carry the picker's thinking level** (思考程度). `web/3.1 Pro 高` selects 3.1 Pro at 高;
-  `web/3.1 Pro` selects the model and leaves the level as it is. The labels are the app's, in its language.
-- At startup the log warns when `[agy]` or `[agyapi]` `model` names a model the service no longer offers.
+- **Web models carry the picker's thinking level** (思考程度). `web/4 Neon 高` selects 4 Neon at 高;
+  `web/4 Neon` selects the model and leaves the level as it is. The labels are the app's, in its language. A model
+  without levels (自動, Auto) is listed without them.
+- `model` in `[web]`, `[agy]` and `[agyapi]` is empty by default: the picker as it is, agy's own default, the
+  service's default. Set one only to pin it; the startup log warns when a pinned model is no longer offered.
 
 ## Configuration
 
 `config.toml` sits next to the exe; the wizard writes it from `config.example.toml`, and the comments in that file
 explain every setting. The ones people change: `port`, `default_backend`, `api_keys`, which backends are
-`enabled`, the web backend's model (`3.1 Pro`, `3.8 Flash`, `3.5 Flash-Lite`), and `oversize_action`.
+`enabled`, a pinned `model` per backend (empty: the backend's own default), and `oversize_action`.
 
 ## Development
 

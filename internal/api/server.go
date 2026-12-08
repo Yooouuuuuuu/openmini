@@ -785,6 +785,10 @@ func (s *Server) handleChat(c *fiber.Ctx) error {
 			b = refusing{b, fmt.Errorf("%s; the %s backend (agy.oversize_action) is not enabled", head, act)}
 		case alt.Ready() != nil:
 			b = refusing{b, fmt.Errorf("%s; the %s backend is not ready: %v", head, act, alt.Ready())}
+		case want == "":
+			// no model named anywhere: the other backend runs its own default
+			rerouted = fmt.Sprintf("%s; sent to the %s backend, on its default model", head, act)
+			b, model = alt, ""
 		default:
 			if alias, ok := equivalent(alt, want); ok {
 				rerouted = fmt.Sprintf("%s; sent to the %s backend as %s instead", head, act, alias)
