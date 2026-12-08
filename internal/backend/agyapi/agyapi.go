@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,6 +42,48 @@ type AgyAPI struct {
 	deprecated map[string]string      // old id -> the id the service wants now
 	tiered     map[string]tieredLevel // agy-style id -> the service's tiered id and its thinking level
 	sem        chan struct{}          // caps requests running at once (cfg.Parallel)
+	defaultID  string                 // the model the service names as its default (defaultAgentModelId)
+
+	uaMu sync.Mutex
+	ua   string // the User-Agent sent: cfg.UserAgent, or built from the installed agy
+}
+
+// userAgent is the identity sent with every call: the configured user_agent
+// when set, otherwise the one the installed agy sends (built once, then kept).
+func (a *AgyAPI) userAgent() string {
+	if a.cfg.UserAgent != "" {
+		return a.cfg.UserAgent
+	}
+	a.uaMu.Lock()
+	defer a.uaMu.Unlock()
+	if a.ua == "" {
+		ua, err := agyUserAgent(a.cfg.AgyBinary)
+		if err != nil {
+			a.logf("agyapi: cannot build the client identity from agy (%v); the service may refuse requests", err)
+			return "antigravity/cli/0.0.0"
+		}
+		a.ua = ua
+		a.logf("agyapi: client identity %s", ua)
+	}
+	return a.ua
+}
+
+// renewUserAgent rebuilds the identity from agy, for when the service
+// refused the current one (agy may have updated since it was built). It
+// reports whether the identity changed.
+func (a *AgyAPI) renewUserAgent() bool {
+	if a.cfg.UserAgent != "" {
+		return false
+	}
+	ua, err := agyUserAgent(a.cfg.AgyBinary)
+	a.uaMu.Lock()
+	defer a.uaMu.Unlock()
+	if err != nil || ua == a.ua {
+		return false
+	}
+	a.logf("agyapi: client identity renewed: %s", ua)
+	a.ua = ua
+	return true
 }
 
 // tieredLevel is how the service spells one of agy's gemini-3.7-flash-low
@@ -149,7 +192,7 @@ func (a *AgyAPI) post(ctx context.Context, method string, body any, stream bool)
 		req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(b))
 		req.Header.Set("Authorization", "Bearer "+a.access)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", a.cfg.UserAgent)
+		req.Header.Set("User-Agent", a.userAgent())
 		return a.http.Do(req)
 	}
 	resp, err := do()
@@ -243,6 +286,9 @@ func (a *AgyAPI) fetchModels() []string {
 	}
 	// Ids the service has renamed: agy sends the new id when given the old
 	// one, and so do we.
+	if d, ok := out["defaultAgentModelId"].(string); ok {
+		a.defaultID = d
+	}
 	ids, deprecated, tiered := parseModels(out)
 	a.deprecated, a.tiered = deprecated, tiered
 	if len(ids) == 0 {
@@ -448,8 +494,17 @@ func (a *AgyAPI) Complete(c backend.Call) (backend.Result, error) {
 		tool = &t
 	}
 	tries := 1 + a.cfg.Retries
+	renewed := false
 	for n := 1; ; n++ {
 		res, finish, ignored, err := a.attempt(c, tool, n)
+		if errors.Is(err, errOutdated) && !renewed {
+			renewed = true
+			if a.renewUserAgent() {
+				n--
+				continue
+			}
+			return res, fmt.Errorf("%w; update agy (run it once) and restart openmini", errOutdated)
+		}
 		if err != nil || n >= tries || !retryable(res.Text, finish, ignored) {
 			if err == nil && res.Text == "" {
 				res.Text = fmt.Sprintf("[openmini/agyapi] the model returned no text (finish reason %s)", finish)
@@ -467,6 +522,9 @@ func (a *AgyAPI) attempt(c backend.Call, tool *backend.Transport, n int) (res ba
 	id := c.Model
 	if id == "" {
 		id = a.cfg.Model
+	}
+	if id == "" {
+		id = a.defaultID // the model the service names as its default
 	}
 	model, level := a.translate(id)
 	if model != id && n == 1 {
@@ -572,6 +630,9 @@ func (a *AgyAPI) attempt(c backend.Call, tool *backend.Transport, n int) (res ba
 	}
 	if ctx.Err() == context.Canceled && st.text != "" {
 		return backend.Result{Text: st.text, Status: "STOPPED"}, st.finish, false, nil
+	}
+	if strings.HasPrefix(strings.TrimSpace(st.text), outdatedReply) {
+		return backend.Result{}, "", false, errOutdated
 	}
 	via := ""
 	if st.viaTool {
