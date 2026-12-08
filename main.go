@@ -29,7 +29,7 @@ import (
 	"openmini/internal/setup"
 )
 
-const version = "0.6.5"
+const version = "0.6.6"
 
 var cfgPath string
 
