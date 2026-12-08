@@ -156,6 +156,7 @@ func New(cfg config.Web, timeoutSec int, logf func(string, ...any)) *Web {
 	w := &Web{cfg: cfg, timeout: timeoutSec, logf: logf}
 	w.mdConv = md.NewConverter("", true, &md.Options{HeadingStyle: "atx", CodeBlockStyle: "fenced", Fence: "```", EmDelimiter: "*", StrongDelimiter: "**", EscapeMode: "disabled"})
 	w.mdConv.Use(plugin.Table())
+	w.loadLevels()
 	return w
 }
 
@@ -400,6 +401,7 @@ func (w *Web) NewLane(n int) (*Web, error) {
 		return nil, err
 	}
 	l := &Web{cfg: w.cfg, timeout: w.timeout, logf: w.logf, mdConv: w.mdConv, pwInstance: w.pwInstance, ctx: w.ctx, started: true, signedIn: true}
+	l.loadLevels()
 	var err error
 	if l.page, err = w.ctx.NewPage(); err != nil {
 		return nil, fmt.Errorf("new tab: %v", err)
@@ -865,8 +867,45 @@ func (w *Web) readModelMenu() (labels []string, selected string, disabled []stri
 			}
 		}
 	}
+	if header {
+		// The submenu's entries are rendered lazily while it is closed, so the
+		// pass above can see only some of them. Open it and read it again.
+		if lv, cur, ok := w.readLevelSubmenu(); ok {
+			levels, level = lv, cur
+		}
+		w.page.Keyboard().Press("Escape") // close the submenu; the deferred Escape closes the picker
+	}
 	w.menuRead = time.Now()
 	return labels, selected, disabled, nil
+}
+
+// readLevelSubmenu opens the thinking-level submenu of the open picker and
+// returns its entries and the selected one; ok is false when it did not open.
+func (w *Web) readLevelSubmenu() (levels []string, selected string, ok bool) {
+	header := w.page.Locator("[role^='menuitem'][aria-haspopup='true'], [role^='menuitem'][aria-haspopup='menu']").First()
+	if err := header.Hover(pw.LocatorHoverOptions{Timeout: pw.Float(3000)}); err != nil {
+		return nil, "", false
+	}
+	time.Sleep(600 * time.Millisecond)
+	items := w.page.Locator("[role^='menuitem']:not([data-test-id]):not([aria-haspopup='true'])")
+	n, _ := items.Count()
+	for i := 0; i < n; i++ {
+		it := items.Nth(i)
+		if v, _ := it.IsVisible(); !v {
+			continue
+		}
+		lab, e := it.Locator("span.label").First().TextContent(pw.LocatorTextContentOptions{Timeout: pw.Float(2000)})
+		if e != nil || strings.TrimSpace(lab) == "" {
+			continue
+		}
+		levels = append(levels, strings.TrimSpace(lab))
+		checked, _ := it.GetAttribute("aria-checked", pw.LocatorGetAttributeOptions{Timeout: pw.Float(1000)})
+		cls, _ := it.GetAttribute("class", pw.LocatorGetAttributeOptions{Timeout: pw.Float(1000)})
+		if checked == "true" || strings.Contains(" "+cls+" ", " selected ") {
+			selected = strings.TrimSpace(lab)
+		}
+	}
+	return levels, selected, len(levels) > 0
 }
 
 // entryName picks a picker entry's name out of its two lines of text. The
@@ -883,8 +922,13 @@ func entryName(label, sublabel string) string {
 	return label
 }
 
+// levelsFile keeps each model's thinking levels across restarts, so the
+// model list is complete even when the picker was left on a model without
+// levels (自動) and no other model has been selected since.
+var levelsFile = filepath.Join("data", "web-levels.json")
+
 // noteLevels records the thinking levels the picker showed for model; an
-// empty list means the model has none.
+// empty list means the model has none. A change is saved to levelsFile.
 func (w *Web) noteLevels(model string, levels []string) {
 	if model == "" {
 		return
@@ -892,7 +936,28 @@ func (w *Web) noteLevels(model string, levels []string) {
 	if w.levelsOf == nil {
 		w.levelsOf = map[string][]string{}
 	}
+	if old, seen := w.levelsOf[model]; seen && strings.Join(old, "\x00") == strings.Join(levels, "\x00") {
+		return
+	}
 	w.levelsOf[model] = append([]string{}, levels...)
+	if b, err := json.Marshal(w.levelsOf); err == nil {
+		os.MkdirAll(filepath.Dir(levelsFile), 0755)
+		os.WriteFile(levelsFile, b, 0644)
+	}
+}
+
+// loadLevels reads the levels saved by earlier runs. Until the picker shows a
+// level list in this run, the longest saved one stands for models not seen.
+func (w *Web) loadLevels() {
+	b, err := os.ReadFile(levelsFile)
+	if err != nil || json.Unmarshal(b, &w.levelsOf) != nil {
+		return
+	}
+	for _, lv := range w.levelsOf {
+		if len(lv) > len(w.levels) {
+			w.levels = append([]string{}, lv...)
+		}
+	}
 }
 
 // levelsFor is the thinking levels model offers: those seen while it was

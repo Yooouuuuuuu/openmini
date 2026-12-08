@@ -1,6 +1,8 @@
 package web
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -90,4 +92,30 @@ func TestModelsPerModelLevels(t *testing.T) {
 	if m, l := w.splitLevel("自動 高"); m != "自動" || l != "高" {
 		t.Errorf("splitLevel(自動 高) = %q %q", m, l)
 	}
+}
+
+func TestLevelsSurviveRestart(t *testing.T) {
+	levelsFile = filepath.Join(t.TempDir(), "web-levels.json")
+	w := &Web{modelOptions: []string{"自動", "4 Neon"}}
+	w.noteLevels("4 Neon", []string{"低", "中等", "高"})
+	w.noteLevels("自動", nil)
+	// a new run whose picker was left on 自動: nothing seen yet in this run
+	w2 := &Web{modelOptions: []string{"自動", "4 Neon"}}
+	w2.loadLevels()
+	want := []string{"自動", "4 Neon", "4 Neon 低", "4 Neon 中等", "4 Neon 高"}
+	if got := w2.Models(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a restart Models() = %v, want %v", got, want)
+	}
+}
+
+// TestMain keeps the tests' saved levels out of the source tree.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "openmini-web-test")
+	if err != nil {
+		panic(err)
+	}
+	levelsFile = filepath.Join(dir, "web-levels.json")
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
 }
