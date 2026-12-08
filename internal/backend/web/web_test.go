@@ -66,15 +66,28 @@ func TestEntryName(t *testing.T) {
 	}
 }
 
-func TestModelsSkipLevelsForModelsWithout(t *testing.T) {
-	w := &Web{modelOptions: []string{"自動", "4 Neon", "4 Hydrogen"}, levels: []string{"低", "高"}}
-	w.noteLevels("自動", false) // the submenu was hidden while 自動 was selected
-	w.noteLevels("4 Neon", true)
-	want := []string{"自動", "4 Neon", "4 Hydrogen", "4 Neon 低", "4 Neon 高", "4 Hydrogen 低", "4 Hydrogen 高"}
+func TestModelsPerModelLevels(t *testing.T) {
+	w := &Web{modelOptions: []string{"自動", "4 Hydrogen", "4 Neon", "4 Carbonite"}, levels: []string{"低", "中等"}}
+	w.noteLevels("自動", nil)                          // the submenu was hidden while 自動 was selected
+	w.noteLevels("4 Neon", []string{"低", "中等", "高"}) // Neon offers 高, Hydrogen does not
+	w.noteLevels("4 Hydrogen", []string{"低", "中等"})
+	want := []string{"自動", "4 Hydrogen", "4 Neon", "4 Carbonite",
+		"4 Hydrogen 低", "4 Hydrogen 中等",
+		"4 Neon 低", "4 Neon 中等", "4 Neon 高",
+		"4 Carbonite 低", "4 Carbonite 中等"} // not seen selected yet: the last list seen
 	if got := w.Models(); !reflect.DeepEqual(got, want) {
-		t.Errorf("Models() = %v, want %v (no levels for 自動; an unseen model keeps them)", got, want)
+		t.Errorf("Models() =\n %v\nwant\n %v", got, want)
 	}
+	// 高 is known from Neon even though the last list seen lacks it
+	if m, l := w.splitLevel("4 Neon 高"); m != "4 Neon" || l != "高" {
+		t.Errorf("splitLevel(4 Neon 高) = %q %q", m, l)
+	}
+	// a level not seen yet on a known picker model is split; the picker judges it
+	if m, l := w.splitLevel("4 Carbonite 高"); m != "4 Carbonite" || l != "高" {
+		t.Errorf("splitLevel(4 Carbonite 高) = %q %q", m, l)
+	}
+	// a level asked of a model without levels is still split, to be refused clearly
 	if m, l := w.splitLevel("自動 高"); m != "自動" || l != "高" {
-		t.Errorf("a level asked of a model without levels is still split (to be refused clearly): %q %q", m, l)
+		t.Errorf("splitLevel(自動 高) = %q %q", m, l)
 	}
 }

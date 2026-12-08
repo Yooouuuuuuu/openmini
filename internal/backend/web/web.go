@@ -124,12 +124,13 @@ type Web struct {
 	modeOptions []string // picker entries that are switches on top of a model (extended thinking)
 
 	activeModes []string // the switches currently on
-	levels      []string // thinking levels from the picker's submenu (思考程度: 低, 中等, 高), in order
+	levels      []string // the thinking levels last seen in the picker's submenu (思考程度), in order
 	level       string   // the level currently selected
-	// hasLevels records, per model, whether the picker showed the thinking
-	// level submenu while that model was selected (自動 has none). A model
-	// not seen selected yet is not in the map.
-	hasLevels   map[string]bool
+	// levelsOf records, per model, the thinking levels the picker showed
+	// while that model was selected: they differ (4 Neon 低/中等/高, 4 Hydrogen
+	// 低/中等) and 自動 has none (empty list). A model not seen selected yet is
+	// not in the map and is offered the last list seen.
+	levelsOf    map[string][]string
 	unavailable []string          // picker entries currently disabled (usage limit reached)
 	entryNotes  map[string]string // description text shown under a picker entry (e.g. reset hint)
 	usageCache  map[string]any
@@ -170,7 +171,7 @@ func (w *Web) Models() []string {
 		if w.isMode(m) || w.noLevels(m) {
 			continue
 		}
-		for _, l := range w.levels {
+		for _, l := range w.levelsFor(m) {
 			out = append(out, m+" "+l)
 		}
 	}
@@ -792,7 +793,7 @@ func (w *Web) readModelMenu() (labels []string, selected string, disabled []stri
 		if header {
 			w.levels = levels // a scan with the submenu hidden keeps the list from before
 		}
-		w.noteLevels(selected, header)
+		w.noteLevels(selected, levels)
 	}()
 	items := w.page.Locator("[role^='menuitem']")
 	n, _ := items.Count()
@@ -882,21 +883,31 @@ func entryName(label, sublabel string) string {
 	return label
 }
 
-// noteLevels records whether model showed the thinking level submenu.
-func (w *Web) noteLevels(model string, has bool) {
+// noteLevels records the thinking levels the picker showed for model; an
+// empty list means the model has none.
+func (w *Web) noteLevels(model string, levels []string) {
 	if model == "" {
 		return
 	}
-	if w.hasLevels == nil {
-		w.hasLevels = map[string]bool{}
+	if w.levelsOf == nil {
+		w.levelsOf = map[string][]string{}
 	}
-	w.hasLevels[model] = has
+	w.levelsOf[model] = append([]string{}, levels...)
+}
+
+// levelsFor is the thinking levels model offers: those seen while it was
+// selected, or the last list seen when it has not been selected yet.
+func (w *Web) levelsFor(model string) []string {
+	if lv, seen := w.levelsOf[model]; seen {
+		return lv
+	}
+	return w.levels
 }
 
 // noLevels says whether model is known to have no thinking levels.
 func (w *Web) noLevels(model string) bool {
-	has, seen := w.hasLevels[model]
-	return seen && !has
+	lv, seen := w.levelsOf[model]
+	return seen && len(lv) == 0
 }
 
 // isMode says whether a picker entry is a switch on top of a model rather
@@ -932,9 +943,20 @@ func (w *Web) clickMenuItem(label string) error {
 // splitLevel reads "3.1 Pro 高" as model "3.1 Pro" at level "高", using the
 // levels the picker offers. A name without a known level is a plain model.
 func (w *Web) splitLevel(name string) (model, level string) {
-	for _, l := range w.levels {
+	known := append([]string{}, w.levels...)
+	for _, lv := range w.levelsOf {
+		known = append(known, lv...)
+	}
+	for _, l := range known {
 		if m, ok := strings.CutSuffix(name, " "+l); ok && m != "" {
 			return m, l
+		}
+	}
+	// a picker model followed by a level not seen yet (its submenu has not
+	// been opened): the picker itself judges the level when it is set
+	for _, m := range w.modelOptions {
+		if rest, ok := strings.CutPrefix(name, m+" "); ok && rest != "" && !w.isMode(m) {
+			return m, rest
 		}
 	}
 	return name, ""
@@ -967,21 +989,30 @@ func (w *Web) selectLevel(level string) error {
 	header := w.page.Locator("[role^='menuitem'][aria-haspopup='true'], [role^='menuitem'][aria-haspopup='menu']").First()
 	if !w.exists(header) {
 		w.page.Keyboard().Press("Escape")
-		w.noteLevels(w.currentModel, false)
+		w.noteLevels(w.currentModel, nil)
 		return fmt.Errorf("%q has no thinking levels in the picker", w.currentModel)
 	}
-	w.noteLevels(w.currentModel, true)
 	if err := header.Hover(pw.LocatorHoverOptions{Timeout: pw.Float(5000)}); err != nil {
 		w.page.Keyboard().Press("Escape")
 		return fmt.Errorf("thinking level submenu: %v", err)
 	}
 	items := w.page.Locator("[role^='menuitem']:not([data-test-id]):not([aria-haspopup='true'])")
 	n, _ := items.Count()
+	var seen []string
+	pick := -1
 	for i := 0; i < n; i++ {
 		lab, e := items.Nth(i).Locator("span.label").First().TextContent(pw.LocatorTextContentOptions{Timeout: pw.Float(2000)})
-		if e != nil || strings.TrimSpace(lab) != level {
+		if e != nil || strings.TrimSpace(lab) == "" {
 			continue
 		}
+		seen = append(seen, strings.TrimSpace(lab))
+		if strings.TrimSpace(lab) == level {
+			pick = i
+		}
+	}
+	w.noteLevels(w.currentModel, seen)
+	if pick >= 0 {
+		i := pick
 		if err := items.Nth(i).Click(pw.LocatorClickOptions{Timeout: pw.Float(5000)}); err != nil {
 			w.page.Keyboard().Press("Escape")
 			return fmt.Errorf("clicking thinking level %q: %v", level, err)
@@ -995,7 +1026,7 @@ func (w *Web) selectLevel(level string) error {
 		return nil
 	}
 	w.page.Keyboard().Press("Escape")
-	return fmt.Errorf("thinking level %q is not in the picker (levels: %v)", level, w.levels)
+	return fmt.Errorf("%q has no thinking level %q in the picker (it offers %v)", w.currentModel, level, seen)
 }
 
 func (w *Web) ensurePlainModel(want string) (note string, err error) {
