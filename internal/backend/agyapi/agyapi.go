@@ -616,7 +616,7 @@ func (a *AgyAPI) attempt(c backend.Call, tool *backend.Transport, n int) (res ba
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		msg := firstLine(string(raw))
 		if resp.StatusCode == 429 {
-			return backend.Result{}, "", false, fmt.Errorf("rate limited (HTTP 429, retry after %s): %s", resp.Header.Get("Retry-After"), msg)
+			return backend.Result{}, "", false, fmt.Errorf("%s", backend.ExhaustedNote(resp.Header.Get("Retry-After")))
 		}
 		return backend.Result{}, "", false, fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, model, msg)
 	}

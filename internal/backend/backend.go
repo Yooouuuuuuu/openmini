@@ -159,3 +159,21 @@ type Accepter interface {
 
 // Chars counts characters, the unit page limits are measured in.
 func Chars(s string) int { return utf8.RuneCountInString(s) }
+
+// ExhaustedNote explains a RESOURCE_EXHAUSTED (HTTP 429) answer from the
+// Antigravity service. The service gives that answer both when the quota is
+// used up and when it refuses a prompt while quota is left (its content
+// filter answers this way), so the note names both instead of calling it a
+// rate limit. retryAfter is the service's Retry-After, if it sent one.
+func ExhaustedNote(retryAfter string) string {
+	n := "the Antigravity service answered RESOURCE_EXHAUSTED (HTTP 429). Either the quota is used up " +
+		"(see the Antigravity meter on the dashboard), or, with quota left, the service refused this prompt: " +
+		"its content filter answers this way, and sending the same prompt again will not help"
+	if retryAfter != "" {
+		n += "; it asks to retry after " + retryAfter
+	}
+	return n
+}
+
+// IsExhausted reports whether a service message is a RESOURCE_EXHAUSTED answer.
+func IsExhausted(msg string) bool { return strings.Contains(msg, "RESOURCE_EXHAUSTED") }

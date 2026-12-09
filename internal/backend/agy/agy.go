@@ -224,14 +224,23 @@ func (a *Agy) Complete(c backend.Call) (backend.Result, error) {
 		}
 		return backend.Result{Text: soFar.String()}, fmt.Errorf("%s", firstLine(msg))
 	}
-	text := res.Response
-	if res.Status != "SUCCESS" {
-		text = fmt.Sprintf("[openmini/agy] status %s: %s", res.Status, res.Error)
-		if res.Response != "" {
-			text = res.Response + "\n" + text
-		}
+	return backend.Result{Text: resultText(res.Status, res.Error, res.Response), Status: res.Status, Usage: res.Usage}, nil
+}
+
+// resultText is the reply for agy's result event: the response, and when the
+// status is not SUCCESS a line saying why.
+func resultText(status, errMsg, response string) string {
+	if status == "SUCCESS" {
+		return response
 	}
-	return backend.Result{Text: text, Status: res.Status, Usage: res.Usage}, nil
+	note := fmt.Sprintf("[openmini/agy] status %s: %s", status, errMsg)
+	if backend.IsExhausted(errMsg) {
+		note = "[openmini/agy] " + backend.ExhaustedNote("")
+	}
+	if response != "" {
+		return response + "\n" + note
+	}
+	return note
 }
 
 // Usage runs agy's /usage command and returns the parsed rows.
